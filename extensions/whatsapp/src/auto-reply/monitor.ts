@@ -33,6 +33,7 @@ import type { WhatsAppGroupMetadataCache } from "../inbound/group-metadata-cache
 import { WHATSAPP_APPEND_REPLY_MAX_AGE_MS } from "../inbound/message-delivery.js";
 import { attachWebInboxToSocket } from "../inbound/monitor.js";
 import type { WebInboundCallbackMessage } from "../inbound/types.js";
+import { createPossibleMessageLossTracker } from "../possible-message-loss.js";
 import {
   newConnectionId,
   resolveHeartbeatSeconds,
@@ -157,6 +158,15 @@ export async function monitorWebChannel(
   });
   const statusController = createWebChannelStatusController(tuning.statusSink);
   statusController.emit();
+  const possibleMessageLoss = createPossibleMessageLossTracker({
+    accountId: account.accountId,
+    onChange: (loss) => statusController.notePossibleMessageLoss(loss),
+    onError: (error) =>
+      reconnectLogger.warn(
+        { error: String(error) },
+        "failed saving or restoring the possible message loss warning",
+      ),
+  });
 
   try {
     while (true) {
@@ -231,6 +241,7 @@ export async function monitorWebChannel(
                 statusController.noteInbound(inboundAt);
                 await onMessage(msg);
               },
+              onPossibleMessageLoss: (reason) => possibleMessageLoss.record(reason),
               onPendingWorkChanged: (pendingWorkCount, at) => {
                 statusController.noteBusy(pendingWorkCount > 0, at);
               },
@@ -602,5 +613,6 @@ export async function monitorWebChannel(
     statusController.markStopped();
     process.removeListener("SIGINT", handleSigint);
     await controller.shutdown();
+    await possibleMessageLoss.flush();
   }
 }

@@ -5,6 +5,7 @@ import type {
 import { formatCliCommand } from "openclaw/plugin-sdk/cli-runtime";
 import { collectIssuesForEnabledAccounts, isRecord } from "openclaw/plugin-sdk/status-helpers";
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { readPossibleMessageLoss } from "./possible-message-loss.js";
 import { isWhatsApp5xx } from "./session-errors.js";
 
 const RECENT_DISCONNECT_WARNING_WINDOW_MS = 15 * 60 * 1000;
@@ -68,6 +69,20 @@ export function collectWhatsAppStatusIssues(
           `${linkedRuntimePrefix}${label}${includeReconnectAttempts && reconnectAttempts != null ? ` (reconnectAttempts=${reconnectAttempts})` : ""}${lastError ? `: ${lastError}` : "."}`,
           repair,
         );
+
+      const loss = readPossibleMessageLoss(
+        (account as { possibleMessageLoss?: unknown }).possibleMessageLoss,
+      );
+      if (loss) {
+        const first = new Date(loss.firstAt).toISOString();
+        const last = new Date(loss.lastAt).toISOString();
+        const window = loss.incidents > 1 ? `between ${first} and ${last}` : `around ${first}`;
+        addIssue(
+          "runtime",
+          `Incoming messages may have been lost ${window} (incidents=${loss.incidents}, reason=${loss.reason}). A reconnect cannot confirm delivery.`,
+          `Check WhatsApp on the phone for missed messages from that time before resending. This warning clears itself at ${new Date(loss.expiresAt).toISOString()}.`,
+        );
+      }
 
       if (statusState === "unstable") {
         addIssue(

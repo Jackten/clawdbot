@@ -20,6 +20,7 @@ import { warnWhatsAppGroupNotRegistered } from "../auto-reply/monitor/group-regi
 import { identitiesOverlap, resolveComparableIdentity } from "../identity.js";
 import { addWhatsAppImagePreviewFields } from "../image-preview.js";
 import { resolveWhatsAppInboundPolicy } from "../inbound-policy.js";
+import type { PossibleMessageLossReason } from "../possible-message-loss.js";
 import { cacheInboundMessageMeta } from "../quoted-message.js";
 import { formatError } from "../session.js";
 import {
@@ -86,6 +87,7 @@ type WhatsAppMessageDeliveryOptions = {
   appendReplyMaxAgeMs?: number;
   shouldDebounce?: (msg: WebInboundCallbackMessage) => boolean;
   onPendingWorkChanged?: (pendingWorkCount: number, at?: number) => void;
+  onPossibleMessageLoss?: (reason: PossibleMessageLossReason) => void;
   durableInboundQueue?: WhatsAppDurableInboundQueue;
 };
 
@@ -481,11 +483,14 @@ export function createWhatsAppMessageDeliveryCoordinator(options: WhatsAppMessag
     },
   });
 
-  const handleMessagesUpsert = async (upsert: { type?: string; messages?: Array<WAMessage> }) => {
+  type Upsert = { type?: string; messages?: Array<WAMessage> };
+  const awaitingAdmission = new Set<Upsert>();
+  const handleMessagesUpsert = async (upsert: Upsert) => {
     if (upsert.type !== "notify" && upsert.type !== "append") {
       return;
     }
-    for (const msg of upsert.messages ?? []) {
+    const messages = upsert.messages ?? [];
+    for (const [index, msg] of messages.entries()) {
       if (!msg.message && msg.messageStubType === WAMessageStubType.CIPHERTEXT) {
         continue;
       }
@@ -551,7 +556,11 @@ export function createWhatsAppMessageDeliveryCoordinator(options: WhatsAppMessag
         inboundConsoleLog.error(
           `Failed persisting durable WhatsApp inbound after retries; message dropped: ${formattedError}`,
         );
+        options.onPossibleMessageLoss?.("store-failed");
         continue;
+      }
+      if (index === messages.length - 1) {
+        awaitingAdmission.delete(upsert);
       }
       if (result.kind === "durable" && result.queueResult.kind === "completed") {
         finishPreparation(undefined);
@@ -584,14 +593,19 @@ export function createWhatsAppMessageDeliveryCoordinator(options: WhatsAppMessag
       }
     }
   };
-  const handleMessagesUpsertEvent = (upsert: { type?: string; messages?: Array<WAMessage> }) => {
+  const handleMessagesUpsertEvent = (upsert: Upsert) => {
+    awaitingAdmission.add(upsert);
     const task = handleMessagesUpsert(upsert).catch((err: unknown) => {
       inboundLogger.error({ error: String(err) }, "messages.upsert handler error");
       inboundConsoleLog.error(`Messages upsert handler error: ${String(err)}`);
+      if (awaitingAdmission.has(upsert)) {
+        options.onPossibleMessageLoss?.("handler-failed");
+      }
     });
     pendingMessageHandlers.add(task);
     publishPendingWorkState();
     void task.finally(() => {
+      awaitingAdmission.delete(upsert);
       pendingMessageHandlers.delete(task);
       publishPendingWorkState();
     });
@@ -633,6 +647,11 @@ export function createWhatsAppMessageDeliveryCoordinator(options: WhatsAppMessag
         },
         { ref: false },
       );
+    } catch (error) {
+      if (awaitingAdmission.size > 0) {
+        options.onPossibleMessageLoss?.("closed-before-stored");
+      }
+      throw error;
     } finally {
       void durableInboundMonitor.stop();
     }

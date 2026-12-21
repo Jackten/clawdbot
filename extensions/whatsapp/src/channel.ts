@@ -38,6 +38,7 @@ import {
   normalizeWhatsAppMessagingTarget,
   normalizeWhatsAppTarget,
 } from "./normalize-target.js";
+import { readPossibleMessageLoss } from "./possible-message-loss.js";
 import { resolveWhatsAppReactionLevel } from "./reaction-level.js";
 import { getWhatsAppRuntime } from "./runtime.js";
 import { sendTypingWhatsApp } from "./send.js";
@@ -78,6 +79,9 @@ function projectWhatsAppRuntimeStatus(runtime?: ChannelAccountSnapshot) {
     lastEventAt: runtime?.lastEventAt ?? null,
     busy: runtime?.busy ?? false,
     lastRunActivityAt: runtime?.lastRunActivityAt ?? null,
+    possibleMessageLoss: readPossibleMessageLoss(
+      (runtime as { possibleMessageLoss?: unknown } | undefined)?.possibleMessageLoss,
+    ),
     healthState: runtime?.healthState,
     ...(runtime?.terminalDisconnect ? { terminalDisconnect: runtime.terminalDisconnect } : {}),
   };

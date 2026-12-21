@@ -3,11 +3,13 @@ import {
   channelStoppedPatch,
   createTransportActivityStatusPatch,
 } from "openclaw/plugin-sdk/gateway-runtime";
+import { readPossibleMessageLoss, type PossibleMessageLoss } from "../possible-message-loss.js";
 import type { WebChannelHealthState, WebChannelStatus } from "./types.js";
 
 const LIFECYCLE_BY_HEALTH_STATE = {
   starting: "starting",
   healthy: "ready",
+  degraded: "ready",
   stale: "recovering",
   reconnecting: "recovering",
   conflict: "blocked",
@@ -32,6 +34,7 @@ export function createWebChannelStatusController(statusSink?: (status: WebChanne
     lastMessageAt: null,
     lastEventAt: null,
     lastError: null,
+    possibleMessageLoss: null,
     busy: false,
     lastRunActivityAt: null,
     healthState: "starting",
@@ -42,8 +45,20 @@ export function createWebChannelStatusController(statusSink?: (status: WebChanne
     statusSink?.({ ...status });
   };
 
+  const noteServing = () => {
+    status.possibleMessageLoss = readPossibleMessageLoss(status.possibleMessageLoss);
+    status.healthState = status.possibleMessageLoss ? "degraded" : "healthy";
+  };
+
   return {
     emit,
+    notePossibleMessageLoss(loss: PossibleMessageLoss) {
+      status.possibleMessageLoss = loss;
+      if (status.healthState === "healthy") {
+        status.healthState = "degraded";
+      }
+      emit();
+    },
     noteConnected(at = Date.now()) {
       Object.assign(status, channelReadyPatch({ lastConnectedAt: at, lastEventAt: at }));
       Object.assign(status, createTransportActivityStatusPatch(at));
@@ -52,7 +67,7 @@ export function createWebChannelStatusController(statusSink?: (status: WebChanne
         status.reconnectAttempts = 0;
         lastDisconnectWasWatchdogRecovery = false;
       }
-      status.healthState = "healthy";
+      noteServing();
       emit();
     },
     noteInbound(at = Date.now()) {
@@ -61,7 +76,7 @@ export function createWebChannelStatusController(statusSink?: (status: WebChanne
       status.lastEventAt = at;
       Object.assign(status, createTransportActivityStatusPatch(at));
       if (status.connected) {
-        status.healthState = "healthy";
+        noteServing();
         status.lifecycle = "ready";
       }
       emit();
@@ -76,6 +91,9 @@ export function createWebChannelStatusController(statusSink?: (status: WebChanne
       }
       Object.assign(status, createTransportActivityStatusPatch(at));
       status.authAgeMs = authAgeMs;
+      if (status.healthState === "degraded") {
+        noteServing();
+      }
       emit();
     },
     noteBusy(busy: boolean, at = Date.now()) {
@@ -85,7 +103,7 @@ export function createWebChannelStatusController(statusSink?: (status: WebChanne
       status.busy = busy;
       status.lastRunActivityAt = at;
       if (status.connected && busy) {
-        status.healthState = "healthy";
+        noteServing();
         status.lifecycle = "ready";
       }
       emit();

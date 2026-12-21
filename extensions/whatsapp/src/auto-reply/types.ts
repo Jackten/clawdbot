@@ -3,12 +3,14 @@ import type {
   ChannelRuntimeSurface,
 } from "openclaw/plugin-sdk/channel-contract";
 import type { WebInboundMessage } from "../inbound/types.js";
+import type { PossibleMessageLoss } from "../possible-message-loss.js";
 import type { ReconnectPolicy } from "../reconnect.js";
 import type { WhatsAppSocketTimingOptions } from "../socket-timing.js";
 
 export type WebChannelHealthState =
   | "starting"
   | "healthy"
+  | "degraded"
   | "stale"
   | "reconnecting"
   | "conflict"
@@ -38,6 +40,7 @@ export type WebChannelStatus = {
   busy?: boolean;
   lastRunActivityAt?: number | null;
   lastError?: string | null;
+  possibleMessageLoss?: PossibleMessageLoss | null;
   healthState?: WebChannelHealthState;
   lifecycle?: ChannelAccountSnapshot["lifecycle"];
   terminalDisconnect?: boolean;
